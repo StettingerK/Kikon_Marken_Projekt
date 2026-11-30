@@ -11,7 +11,7 @@ TEMP_SCANS_DIR = PROJEKT_BASIS / "temp_scans"
 INPUT_DIR = TEMP_SCANS_DIR / "input"
 OUTPUT_DIR = TEMP_SCANS_DIR / "output"
 
-KLASSEN = ["Volkswagen", "Mercedes-Benz", "BMW", "Audi", "Seat", "Opel", "No Logo"]
+KLASSEN = ["Volkswagen", "Mercedes-Benz", "BMW", "Audi", "Seat", "Opel", "kein Logo"]
 
 
 def klassifiziere_bild(img_bgr: np.ndarray) -> tuple[str, float]:

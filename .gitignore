@@ -225,3 +225,17 @@ temp_scans/
 
 # Sonstige Projektdokumente lokal behalten
 sontiges_zum_Projekt/
+
+# Generiertes Dataset komplett ignorieren
+dataset/
+
+# In rohdaten alle Dateien ignorieren, aber Unterordner + .gitkeep behalten
+rohdaten/**
+!rohdaten/**/
+!rohdaten/**/.gitkeep
+
+# Temporäre Scans ignorieren, Ordner behalten
+temp_scans/input/*
+temp_scans/output/*
+!temp_scans/input/.gitkeep
+!temp_scans/output/.gitkeep
