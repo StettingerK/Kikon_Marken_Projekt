@@ -1,10 +1,13 @@
 [project]
 name = "kikon-marken-projekt"
 version = "0.1.0"
-description = "Add your description here"
+description = "Lokale Automarken-Erkennung (BrandHunter)"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10,<3.11"
 dependencies = [
-    "numpy",
+    "numpy<2",
     "opencv-python-headless",
+    "pillow",
+    "torch-directml",
+    "torchvision",
 ]
