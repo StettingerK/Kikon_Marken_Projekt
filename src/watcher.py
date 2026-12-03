@@ -21,7 +21,7 @@ except ImportError:
 
 # Zeigt automatisch auf Kikon_Marken_Projekt:
 PROJEKT_BASIS = Path(__file__).resolve().parent.parent
-TEMP_SCANS_DIR = PROJEKT_BASIS / "temp_scans"
+TEMP_SCANS_DIR = Path("C:\\Users\\Kevin\\Rudolf-Diesel-Fachschule - Nürnberg\\WIV_2527_KiKon - BrandHunter_temp_scans")
 INPUT_DIR = TEMP_SCANS_DIR / "input"
 OUTPUT_DIR = TEMP_SCANS_DIR / "output"
 MODEL_PATH = PROJEKT_BASIS / "models" / "brand_classifier.pt"
@@ -92,21 +92,30 @@ def klassifiziere_bild(
     img_size: int,
     device: torch.device | object,
 ) -> tuple[str, float]:
-    """Bereitet ein Kamerabild auf und gibt ``(Markenname, Konfidenz)`` zurück."""
-    padded_bgr = resize_with_padding(img_bgr, img_size)
-    rgb = cv2.cvtColor(padded_bgr, cv2.COLOR_BGR2RGB)
-    tensor = NORMALIZE_TF(rgb).unsqueeze(0).to(device)
+    """Prüft Gesamtbild und zusätzlich die vergrößerte Bildmitte (für 1–1,5 m Abstand)."""
+    def _vorhersage(ausschnitt: np.ndarray) -> tuple[str, float]:
+        padded = resize_with_padding(ausschnitt, img_size)
+        rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
+        tensor = NORMALIZE_TF(rgb).unsqueeze(0).to(device)
+        with torch.no_grad():
+            probs = torch.softmax(model(tensor), dim=1)[0].cpu().numpy()
+        idx = int(np.argmax(probs))
+        return ANZEIGE_NAMEN.get(klassen[idx], klassen[idx]), round(float(probs[idx]), 4)
 
-    with torch.no_grad():
-        logits = model(tensor)
-        probs = torch.softmax(logits, dim=1)[0].cpu().numpy()
+    # 1. Gesamtes Foto auswerten
+    marke_gesamt, konf_gesamt = _vorhersage(img_bgr)
 
-    idx = int(np.argmax(probs))
-    roh_klasse = klassen[idx]
-    marke = ANZEIGE_NAMEN.get(roh_klasse, roh_klasse)
-    konfidenz = round(float(probs[idx]), 4)
-    return marke, konfidenz
+    # 2. Mittleren 50-%-Bereich ausschneiden (vergrößert kleine Logos am Heck/Grill)
+    h, w = img_bgr.shape[:2]
+    y1, y2 = int(h * 0.25), int(h * 0.75)
+    x1, x2 = int(w * 0.25), int(w * 0.75)
+    marke_mitte, konf_mitte = _vorhersage(img_bgr[y1:y2, x1:x2])
 
+    # Wenn der Zoom-Ausschnitt ein konkretes Markenlogo findet, dieses bevorzugen
+    if marke_mitte != "kein Logo" and konf_mitte >= 0.65:
+        return marke_mitte, konf_mitte
+
+    return marke_gesamt, konf_gesamt
 
 def verarbeite_datei(
     bild_pfad: Path,
