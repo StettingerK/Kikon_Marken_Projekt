@@ -107,7 +107,7 @@ def create_nine_variants(base_img: np.ndarray) -> list[tuple[int, np.ndarray]]:
         (5, cv2.convertScaleAbs(base_img, alpha=1.20, beta=25)),                                 # Helligkeit & Kontrast +20 %
         (6, cv2.convertScaleAbs(base_img, alpha=0.80, beta=-25)),                                # Helligkeit & Kontrast -20 %
         (7, zoom_in(adjust_saturation(base_img, 1.30), crop_factor=0.82)),                       # Sättigung + Zoom-In
-        (8, zoom_out(base_img, scale_factor=0.75)),                                              # Abstand-Simulation (Zoom-Out)
+        (8, zoom_out(base_img, scale_factor=0.55)),                                              # Abstand-Simulation (Zoom-Out)
         (9, add_gaussian_noise(cv2.convertScaleAbs(base_img, alpha=0.85, beta=-10), sigma=15.0)),  # Rauschen
     ]
 
