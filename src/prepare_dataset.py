@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 # --- Konfigurationskonstanten ---
-ROHDATEN_DIR = Path("C:\\Users\\Kevin\\OneDrive - Rudolf-Diesel-Fachschule - Nürnberg\\Dokumente\\Techniker\\Kikon\\rohdate_logos")
+ROHDATEN_DIR = Path("C:\\Users\\Kevin\\OneDrive - Rudolf-Diesel-Fachschule - Nürnberg\\Dokumente\\Techniker\\Kikon\\rohdaten_logos")
 DATASET_DIR = Path("dataset")
 TRAIN_RATIO = 0.8
 IMG_SIZE = 512
