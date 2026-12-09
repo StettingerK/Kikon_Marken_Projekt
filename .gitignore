@@ -233,9 +233,3 @@ dataset/
 rohdaten/**
 !rohdaten/**/
 !rohdaten/**/.gitkeep
-
-# Temporäre Scans ignorieren, Ordner behalten
-temp_scans/input/*
-temp_scans/output/*
-!temp_scans/input/.gitkeep
-!temp_scans/output/.gitkeep
