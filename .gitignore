@@ -229,7 +229,7 @@ sontiges_zum_Projekt/
 # Generiertes Dataset komplett ignorieren
 dataset/
 
-# In rohdaten alle Dateien ignorieren, aber Unterordner + .gitkeep behalten
-rohdaten/**
-!rohdaten/**/
-!rohdaten/**/.gitkeep
+# In rohdaten_logos alle Dateien ignorieren, aber Unterordner + .gitkeep behalten
+rohdaten_logos/**
+!rohdaten_logos/**/
+!rohdaten_logos/**/.gitkeep

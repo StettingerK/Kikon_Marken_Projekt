@@ -1,6 +1,6 @@
 """Aufbereitung und Offline-Augmentierung der Rohdaten nach Drehbuch (BrandHunter).
 
-Erzeugt aus den gesammelten Originalfotos in ``rohdaten/`` die Verzeichnisstruktur
+Erzeugt aus den gesammelten Originalfotos in ``rohdaten_logos/`` die Verzeichnisstruktur
 (``dataset/train/`` und ``dataset/test/``) mit einheitlicher Skalierung auf
 512x512 px (Letterboxing), 80/20-Aufteilung ohne Data Leakage, 9 technischen
 Variationen pro Trainingsbild sowie exakter Namenskonvention
@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 # --- Konfigurationskonstanten ---
-ROHDATEN_DIR = Path("C:\\Users\\Kevin\\OneDrive - Rudolf-Diesel-Fachschule - Nürnberg\\Dokumente\\Techniker\\Kikon\\rohdaten_logos")
+ROHDATEN_DIR = Path("rohdaten_logos")
 DATASET_DIR = Path("dataset")
 TRAIN_RATIO = 0.8
 IMG_SIZE = 512

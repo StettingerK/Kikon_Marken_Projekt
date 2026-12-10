@@ -6,7 +6,7 @@ from uuid import uuid4
 
 
 PROJEKT_DIR = Path(__file__).resolve().parent.parent
-ROHDATEN_DIR = PROJEKT_DIR / "rohdaten"
+ROHDATEN_DIR = PROJEKT_DIR / "rohdaten_logos"
 BILD_ENDUNGEN = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 

@@ -1,11 +1,14 @@
 """Lokales Training des BrandHunter-Klassifikators (MobileNetV3-Large).
 
 Lädt die durch ``prepare_dataset.py`` erzeugten Trainings- und Testdaten
-aus ``dataset/train/`` und ``dataset/test/``, trainiert ein vortrainiertes
-MobileNetV3-Large per Transfer Learning (auf AMD-GPU via DirectML oder CPU)
-und speichert den besten Modellstand unter ``models/brand_classifier.pt``.
+aus ``dataset/train/`` und ``dataset/test/``, ermittelt automatisch die
+maximal sinnvolle Batch Size für den verfügbaren GPU-Speicher (inkl. Puffer
+für parallele Desktop-Tasks) und speichert das beste Modell unter
+``models/brand_classifier.pt``.
 """
 
+import gc
+import os
 from pathlib import Path
 import torch
 import torch.nn as nn
@@ -21,7 +24,8 @@ except ImportError:
 DATASET_DIR = Path("dataset")
 MODEL_PATH = Path("models/brand_classifier.pt")
 IMG_SIZE = 512
-BATCH_SIZE = 8
+START_BATCH_SIZE = 8
+MAX_BATCH_SIZE = 64  # Obergrenze, damit die Lernrate (LR) stabil bleibt
 EPOCHS = 15
 LR = 3e-4
 
@@ -31,6 +35,8 @@ def get_device() -> tuple[torch.device | object, str]:
     if torch_directml is not None and torch_directml.is_available():
         return torch_directml.device(), f"AMD GPU ({torch_directml.device_name(0)})"
     if torch.cuda.is_available():
+        # Reserviert bei NVIDIA-Karten automatisch 15 % VRAM für andere Anwendungen
+        torch.cuda.set_per_process_memory_fraction(0.85)
         return torch.device("cuda"), f"NVIDIA GPU ({torch.cuda.get_device_name(0)})"
     return torch.device("cpu"), "CPU"
 
@@ -41,6 +47,54 @@ def build_model(num_classes: int) -> nn.Module:
     in_features = model.classifier[3].in_features
     model.classifier[3] = nn.Linear(in_features, num_classes)
     return model
+
+
+def find_optimal_batch_size(
+    num_classes: int, device: torch.device | object, img_size: int
+) -> int:
+    """Testet schrittweise steigende Batch Sizes und lässt 1 Stufe VRAM-Puffer."""
+    if str(device) == "cpu":
+        return START_BATCH_SIZE
+
+    kandidaten = [8, 12, 16, 24, 32, 48, 64]
+    kandidaten = [b for b in kandidaten if START_BATCH_SIZE <= b <= MAX_BATCH_SIZE]
+    erfolgreiche_groessen: list[int] = []
+
+    print("Ermittle optimale Batch Size für maximalen VRAM mit Desktop-Puffer...")
+    for bs in kandidaten:
+        try:
+            test_model = build_model(num_classes).to(device)
+            test_model.train()
+            dummy_x = torch.randn(bs, 3, img_size, img_size, device=device)
+            dummy_y = torch.zeros(bs, dtype=torch.long, device=device)
+
+            # Simuliert kompletten Trainingsschritt (Forward + Backward braucht am meisten VRAM)
+            loss = nn.CrossEntropyLoss()(test_model(dummy_x), dummy_y)
+            loss.backward()
+
+            erfolgreiche_groessen.append(bs)
+            del test_model, dummy_x, dummy_y, loss
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        except RuntimeError:
+            # VRAM-Limit erreicht -> sauber aufräumen und Schleife beenden
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            break
+
+    if len(erfolgreiche_groessen) >= 2:
+        # Eine Stufe unter dem Maximum bleiben -> lässt ~15-25 % VRAM für andere Tasks frei
+        gewaehlte_bs = erfolgreiche_groessen[-2]
+    elif erfolgreiche_groessen:
+        gewaehlte_bs = erfolgreiche_groessen[0]
+    else:
+        gewaehlte_bs = 4
+
+    print(f"Gewählte Batch Size: {gewaehlte_bs} (Maximal möglich: {erfolgreiche_groessen[-1] if erfolgreiche_groessen else 4})")
+    return gewaehlte_bs
 
 
 def train() -> None:
@@ -55,7 +109,6 @@ def train() -> None:
     device, device_name = get_device()
     print(f"Training läuft auf: {device_name} ({IMG_SIZE}x{IMG_SIZE} px)")
 
-    # Bilder sind bereits durch prepare_dataset.py auf 512x512 normiert und augmentiert
     data_tf = transforms.Compose([
         transforms.Resize((IMG_SIZE, IMG_SIZE)),
         transforms.ToTensor(),
@@ -65,8 +118,24 @@ def train() -> None:
     train_ds = datasets.ImageFolder(train_dir, transform=data_tf)
     test_ds = datasets.ImageFolder(test_dir, transform=data_tf)
 
-    train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True)
-    test_loader = DataLoader(test_ds, batch_size=BATCH_SIZE, shuffle=False)
+    batch_size = find_optimal_batch_size(len(train_ds.classes), device, IMG_SIZE)
+
+    # Mehrere CPU-Worker laden Bilder parallel vor, damit die GPU nicht warten muss
+    workers = min(4, os.cpu_count() or 1)
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=workers,
+        persistent_workers=True,
+    )
+    test_loader = DataLoader(
+        test_ds,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=workers,
+        persistent_workers=True,
+    )
 
     model = build_model(len(train_ds.classes)).to(device)
     criterion = nn.CrossEntropyLoss()
@@ -79,7 +148,7 @@ def train() -> None:
         model.train()
         for images, labels in train_loader:
             images, labels = images.to(device), labels.to(device)
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=True)
             loss = criterion(model(images), labels)
             loss.backward()
             optimizer.step()
@@ -98,7 +167,6 @@ def train() -> None:
 
         if test_acc >= best_acc:
             best_acc = test_acc
-            # Gewichte auf CPU verschieben, damit das Modell auf jedem PC ladbar bleibt
             cpu_state_dict = {k: v.cpu() for k, v in model.state_dict().items()}
             torch.save(
                 {
