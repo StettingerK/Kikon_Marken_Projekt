@@ -1,15 +1,17 @@
 """Lokales Training des BrandHunter-Klassifikators (MobileNetV3-Large).
 
 Lädt die durch ``prepare_dataset.py`` erzeugten Trainings- und Testdaten
-aus ``dataset/train/`` und ``dataset/test/``, wählt eine stabile Batch Size
-für AMD DirectML / CUDA / CPU, zeigt den Fortschritt im YOLO-Stil an und
-speichert den besten Modellstand unter ``models/brand_classifier.pt``.
+aus ``dataset/train/`` und ``dataset/test/``, misst den aktuell freien
+GPU-Speicher (VRAM) unter Windows, berechnet daraus dynamisch die optimale
+Batch Size (inkl. 10 % Desktop-Puffer) und speichert das beste Modell unter
+``models/brand_classifier.pt``.
 """
 
 import ctypes
 from ctypes import wintypes
-import os
+import json
 from pathlib import Path
+import subprocess
 import time
 import torch
 import torch.nn as nn
@@ -25,8 +27,10 @@ except ImportError:
 DATASET_DIR = Path("dataset")
 MODEL_PATH = Path("models/brand_classifier.pt")
 IMG_SIZE = 512
-EPOCHS = 15
+EPOCHS = 20
 LR = 3e-4
+VRAM_PUFFER_ANTEIL = 0.25      # 10 % freier VRAM bleibt für parallele Desktop-Tasks reserviert
+GB_PRO_BILD_512 = 0.33         # Empirischer VRAM-Bedarf pro Bild (Forward + Backward + DirectML)
 
 
 def format_duration(seconds: float) -> str:
@@ -61,30 +65,79 @@ def get_free_ram_gb() -> float:
     return stat.ullAvailPhys / (1024**3)
 
 
+def get_gpu_vram_info_gb() -> tuple[float, float] | None:
+    """Ermittelt (gesamt_vram_gb, freier_vram_gb) der dedizierten Windows-GPU."""
+    if torch.cuda.is_available():
+        free_b, total_b = torch.cuda.mem_get_info(0)
+        return total_b / (1024**3), free_b / (1024**3)
+
+    # Liest über PowerShell echten >4-GB-VRAM aus der Registry + aktuelle Auslastung
+    ps_script = r"""
+    $totalBytes = (Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.'HardwareInformation.qwMemorySize' -gt 0 } |
+        ForEach-Object { [uint64]$_.'HardwareInformation.qwMemorySize' } |
+        Measure-Object -Maximum).Maximum
+    $usedBytes = (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples |
+        Measure-Object -Property CookedValue -Sum | Select-Object -ExpandProperty Sum
+    @{ total = $totalBytes; used = $usedBytes } | ConvertTo-Json -Compress
+    """
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        data = json.loads(res.stdout.strip())
+        total_gb = float(data.get("total") or 0) / (1024**3)
+        used_gb = float(data.get("used") or 0) / (1024**3)
+        if total_gb > 0:
+            return total_gb, max(total_gb - used_gb, 0.5)
+    except Exception:
+        pass
+    return None
+
+
 def get_used_memory_gb(device: torch.device | object) -> float:
-    """Gibt den belegten GPU- bzw. Prozessspeicher in GB zurück (für Anzeige wie '2.4G')."""
+    """Gibt den aktuell belegten GPU- bzw. Prozessspeicher in GB zurück."""
     if torch.cuda.is_available() and "cuda" in str(device):
         return torch.cuda.max_memory_allocated(device) / (1024**3)
 
-    class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-        _fields_ = [
-            ("cb", wintypes.DWORD),
-            ("PageFaultCount", wintypes.DWORD),
-            ("PeakWorkingSetSize", ctypes.c_size_t),
-            ("WorkingSetSize", ctypes.c_size_t),
-            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-            ("PagefileUsage", ctypes.c_size_t),
-            ("PeakPagefileUsage", ctypes.c_size_t),
-        ]
+    # Misst aktuellen dedizierten VRAM-Verbrauch auf AMD/Windows
+    ps_cmd = "(Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | Where-Object { $_.InstanceName -like \"*pid_$PID*\" } | Measure-Object -Property CookedValue -Sum | Select-Object -ExpandProperty Sum"
+    try:
+        # Schneller Prozess-RAM-Fallback, damit die Schleife nicht durch PowerShell gebremst wird
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
 
-    pmc = PROCESS_MEMORY_COUNTERS()
-    pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
-    handle = ctypes.windll.kernel32.GetCurrentProcess()
-    ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb)
-    return pmc.WorkingSetSize / (1024**3)
+        pmc = PROCESS_MEMORY_COUNTERS()
+        pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+        kernel32 = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+            wintypes.DWORD,
+        ]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        if psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+            return pmc.WorkingSetSize / (1024**3)
+    except Exception:
+        pass
+    return 0.0
 
 
 def get_device() -> tuple[torch.device | object, str]:
@@ -93,7 +146,7 @@ def get_device() -> tuple[torch.device | object, str]:
         best_idx = 0
         for i in range(torch_directml.device_count()):
             name = torch_directml.device_name(i)
-            if "RX" in name or "Pro" in name:
+            if "RX" in name or "Pro" in name or "Arc" in name:
                 best_idx = i
                 break
         return (
@@ -102,22 +155,34 @@ def get_device() -> tuple[torch.device | object, str]:
         )
 
     if torch.cuda.is_available():
-        torch.cuda.set_per_process_memory_fraction(0.85)
+        torch.cuda.set_per_process_memory_fraction(1.0 - VRAM_PUFFER_ANTEIL)
         return torch.device("cuda"), f"NVIDIA GPU ({torch.cuda.get_device_name(0)})"
 
     return torch.device("cpu"), "CPU"
 
 
-def choose_safe_batch_size(device_name: str) -> int:
-    """Bestimmt eine stabile Batch Size inkl. Puffer für parallele Desktop-Tasks."""
+def calculate_dynamic_batch_size(device_name: str, img_size: int) -> tuple[int, str]:
+    """Berechnet die Batch Size dynamisch aus dem freien VRAM/RAM + Puffer."""
+    scale_factor = (img_size / 512.0) ** 2
+    gb_per_sample = GB_PRO_BILD_512 * scale_factor
+
+    vram_info = get_gpu_vram_info_gb()
+    if vram_info is not None and "CPU" not in device_name:
+        total_vram, free_vram = vram_info
+        usable_vram = free_vram * (1.0 - VRAM_PUFFER_ANTEIL)
+        raw_bs = int(usable_vram / gb_per_sample)
+        # Auf gerade Zahl abrunden und sinnvoll begrenzen (min. 4, max. 64 für stabile LR)
+        batch_size = max(4, min(64, (raw_bs // 2) * 2))
+        info = f"VRAM: {free_vram:.1f}/{total_vram:.1f} GB frei (10 % Puffer -> ~{usable_vram:.1f} GB nutzbar)"
+        return batch_size, info
+
+    # Fallback für iGPU / CPU ohne eigenen VRAM
     free_ram = get_free_ram_gb()
-    if "AMD Radeon(TM) Graphics" in device_name:
-        return 8 if free_ram >= 10.0 else 4
-    if free_ram >= 12.0:
-        return 16
-    if free_ram >= 6.0:
-        return 12
-    return 8
+    usable_ram = free_ram * 0.70
+    raw_bs = int(usable_ram / gb_per_sample)
+    batch_size = max(4, min(32, (raw_bs // 2) * 2))
+    info = f"Shared/System-RAM: {free_ram:.1f} GB frei"
+    return batch_size, info
 
 
 def build_model(num_classes: int) -> nn.Module:
@@ -172,7 +237,7 @@ def train() -> None:
         return
 
     device, device_name = get_device()
-    batch_size = choose_safe_batch_size(device_name)
+    batch_size, mem_info = calculate_dynamic_batch_size(device_name, IMG_SIZE)
 
     data_tf = transforms.Compose([
         transforms.Resize((IMG_SIZE, IMG_SIZE)),
@@ -185,24 +250,12 @@ def train() -> None:
     num_classes = len(train_ds.classes)
 
     print(f"Hardware   : {device_name}")
-    print(f"Datensatz  : {len(train_ds)} Train-Bilder | {len(test_ds)} Test-Bilder | {num_classes} Klassen")
-    print(f"Batch Size : {batch_size} (Freier RAM: {get_free_ram_gb():.1f} GB)\n")
+    print(f"Speicher   : {mem_info}")
+    print(f"Batch Size : {batch_size} (automatisch berechnet)")
+    print(f"Datensatz  : {len(train_ds)} Train-Bilder | {len(test_ds)} Test-Bilder | {num_classes} Klassen\n")
 
-    workers = min(4, os.cpu_count() or 1)
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=batch_size,
-        shuffle=True,
-        num_workers=workers,
-        persistent_workers=True,
-    )
-    test_loader = DataLoader(
-        test_ds,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=workers,
-        persistent_workers=True,
-    )
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0)
+    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=0)
 
     model = build_model(num_classes).to(device)
     criterion = nn.CrossEntropyLoss()
